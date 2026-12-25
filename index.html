@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Panel gry (PIN)</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0e131b;
+      color: #e8eef7;
+    }
+    .gate {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      padding: 16px;
+      background: #0e131b;
+      z-index: 10;
+    }
+    .gate.hidden { display: none; }
+    .box {
+      width: 100%;
+      max-width: 380px;
+      background: #171f2c;
+      border: 1px solid #2b384d;
+      border-radius: 14px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .row { display: flex; gap: 8px; }
+    input, button {
+      border-radius: 10px;
+      border: 1px solid #394963;
+      font-size: 16px;
+      padding: 11px 14px;
+    }
+    input {
+      flex: 1;
+      background: #0f1520;
+      color: #fff;
+      text-align: center;
+      letter-spacing: 0.2em;
+      font-weight: 700;
+    }
+    button {
+      background: #f1f5f9;
+      color: #0f172a;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button.ghost {
+      background: #222d3f;
+      color: #e8eef7;
+    }
+    .err { min-height: 18px; font-size: 13px; color: #fda4af; }
+    .app {
+      max-width: 820px;
+      margin: 24px auto;
+      padding: 0 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .card {
+      background: #171f2c;
+      border: 1px solid #2b384d;
+      border-radius: 14px;
+      padding: 18px;
+    }
+    .top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .badge {
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 700;
+      background: #3b1920;
+      color: #fda4af;
+    }
+    .badge.ok {
+      background: #123326;
+      color: #6ee7b7;
+    }
+    .screen {
+      margin-top: 12px;
+      padding: 16px;
+      border-radius: 12px;
+      background: #091612;
+      border: 1px solid #1e523f;
+      display: flex;
+      gap: 14px;
+      align-items: center;
+    }
+    .line { font-size: 32px; font-weight: 800; color: #5eead4; min-width: 68px; text-align: center; }
+    .dest { font-size: 19px; font-weight: 700; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+    .stops { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
+    .stop {
+      text-align: left;
+      background: #101722;
+      color: #e8eef7;
+      border-color: #263347;
+    }
+    .stop.active { background: #14533a; border-color: #34d399; }
+  </style>
+</head>
+<body>
+  <div id="gate" class="gate">
+    <form id="pinForm" class="box">
+      <h2 style="margin:0;font-size:20px;">Połącz z grą</h2>
+      <p style="margin:0;font-size:13px;color:#9fb0c7;">Wpisz kod PIN swojej sesji.</p>
+      <div class="row">
+        <input id="pinInput" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="PIN" autocomplete="off" autofocus />
+        <button type="submit">Wejdź</button>
+      </div>
+      <div id="pinErr" class="err"></div>
+    </form>
+  </div>
+
+  <main id="app" class="app" hidden>
+    <section class="card top">
+      <div>
+        <strong id="gameName">Sesja gry</strong>
+        <span id="pinLabel" style="margin-left:10px;color:#9fb0c7;font-size:13px;">PIN: —</span>
+      </div>
+      <div class="row">
+        <span id="statusBadge" class="badge">ROZŁĄCZONO</span>
+        <button id="changePinBtn" class="ghost" type="button">Zmień PIN</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="screen">
+        <div id="lineView" class="line">--</div>
+        <div id="destView" class="dest">Oczekiwanie na dane...</div>
+      </div>
+
+      <div class="actions">
+        <button id="prevBtn" type="button">◀ Poprzedni</button>
+        <button id="nextBtn" type="button">Następny ▶</button>
+        <button id="demoBtn" class="ghost" type="button">Załaduj przykładową trasę</button>
+      </div>
+
+      <div id="stopsView" class="stops"></div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      const gate = document.getElementById("gate");
+      const pinForm = document.getElementById("pinForm");
+      const pinInput = document.getElementById("pinInput");
+      const pinErr = document.getElementById("pinErr");
+      const app = document.getElementById("app");
+
+      const gameName = document.getElementById("gameName");
+      const pinLabel = document.getElementById("pinLabel");
+      const statusBadge = document.getElementById("statusBadge");
+      const lineView = document.getElementById("lineView");
+      const destView = document.getElementById("destView");
+      const stopsView = document.getElementById("stopsView");
+
+      let ws = null;
+      let currentPin = "";
+      let state = { stops: [], index: 0 };
+
+      function setConnected(ok, text) {
+        statusBadge.classList.toggle("ok", ok);
+        statusBadge.textContent = text;
+      }
+
+      function render(nextState) {
+        if (!nextState) return;
+        state = Object.assign({ stops: [], index: 0 }, nextState);
+        gameName.textContent = state.game || "Sesja gry";
+        lineView.textContent = state.line || "--";
+        destView.textContent = state.destination || "Gotowe do sterowania";
+
+        stopsView.innerHTML = "";
+        (state.stops || []).forEach((name, i) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "stop" + (i === state.index ? " active" : "");
+          btn.textContent = `${i + 1}. ${name}`;
+          btn.addEventListener("click", () => send({ action: "select_stop", index: i }));
+          stopsView.appendChild(btn);
+        });
+      }
+
+      function send(payload) {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify(payload));
+        }
+      }
+
+      function openSocket(pin) {
+        if (ws) ws.close();
+        const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+        ws = new WebSocket(`${scheme}//${location.host}/ws?pin=${encodeURIComponent(pin)}`);
+        ws.onopen = () => setConnected(true, "POŁĄCZONO");
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === "error") {
+              logout("PIN odrzucony.");
+              return;
+            }
+            render(msg);
+          } catch (_) {}
+        };
+        ws.onclose = () => {
+          if (currentPin) setConnected(false, "ROZŁĄCZONO");
+        };
+      }
+
+      function logout(message) {
+        currentPin = "";
+        if (ws) ws.close();
+        ws = null;
+        setConnected(false, "ROZŁĄCZONO");
+        app.hidden = true;
+        gate.classList.remove("hidden");
+        pinErr.textContent = message || "";
+        pinInput.value = "";
+        pinInput.focus();
+      }
+
+      pinForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        pinErr.textContent = "";
+        const pin = (pinInput.value || "").replace(/\s+/g, "");
+        if (!/^\d{4,8}$/.test(pin)) {
+          pinErr.textContent = "Wpisz 4–8 cyfr.";
+          return;
+        }
+        try {
+          const res = await fetch("/api/bind", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pin })
+          });
+          const data = await res.json();
+          if (!res.ok || !data.ok) {
+            pinErr.textContent = data.error || "Błąd weryfikacji PIN.";
+            return;
+          }
+          currentPin = pin;
+          pinLabel.textContent = `PIN: ${pin}`;
+          gate.classList.add("hidden");
+          app.hidden = false;
+          render(data.state);
+          openSocket(pin);
+        } catch (_) {
+          pinErr.textContent = "Brak połączenia z serwerem.";
+        }
+      });
+
+      document.getElementById("changePinBtn").addEventListener("click", () => logout(""));
+      document.getElementById("prevBtn").addEventListener("click", () => send({ action: "prev_stop" }));
+      document.getElementById("nextBtn").addEventListener("click", () => send({ action: "next_stop" }));
+      document.getElementById("demoBtn").addEventListener("click", () => {
+        send({
+          action: "set_session",
+          game: "Gra połączona",
+          line: "10",
+          destination: "Przykładowa trasa",
+          stops: ["Start", "Przystanek A", "Przystanek B", "Koniec"]
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
